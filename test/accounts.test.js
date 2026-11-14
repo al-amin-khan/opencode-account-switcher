@@ -1,0 +1,162 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { install } from "../src/accounts.js";
+
+// The real V2 client answers with `{ data: [...] }` (packages/client promise
+// generated client wraps every list endpoint). The fixture must mirror that,
+// otherwise the tests pass against a shape OpenCode never sends.
+function fixture(entries) {
+  const f = { entries: entries ?? [
+    {id:"a", integrationID:"openai", label:"alaminkhan", active:true, value:{type:"key", key:"SECRET_A"}},
+    {id:"b", integrationID:"openai", label:"dev.alaminkhan", active:false, value:{type:"key", key:"SECRET_B"}},
+  ], picks:[], prompts:[], calls:[], notices:[], dialogs:[], busy:false, confirm:true };
+  const change = async (name, args) => {
+    f.calls.push([name,args]);
+    if(f.fail) throw Error("upstream said oc_sk_doNotLeakThisKey");
+    // The server flips the per-integration `active` flag; a mock that ignores it
+    // would hide a switch that never landed.
+    if(name==="activate" && f.unresponsive!==true) {
+      const target = f.entries.find(e=>e.id===args.credentialID);
+      if(target) for(const e of f.entries) if(e.integrationID===target.integrationID) e.active = e===target;
+    }
+    if(name==="create") f.entries.push({id:"created",integrationID:args.integrationID,label:args.label,active:false,value:args.value});
+  };
+  const invalidate = () => {};
+  f.context = {
+    client: {
+      credential: {
+        list: async () => ({ data: f.entries }),
+        create: async arg => change("create",arg),
+        activate: async arg => change("activate",arg),
+        update: async arg => change("update",arg),
+        remove: async arg => change("remove",arg),
+      },
+      integration: {list:async()=>({data:[{id:"openai",name:"OpenAI",methods:[{type:"key"}]}]})},
+    },
+    ui: {
+      dialog: {
+        select:async options=>{ f.dialogs.push(options); if(f.onSelect) f.onSelect(); return f.picks.shift(); },
+        prompt:async()=>f.prompts.shift(),
+        confirm:async()=>f.confirm,
+      },
+      toast:{show:notice=>f.notices.push(notice)},
+    },
+    data: {
+      session:{list:()=>[{id:"session"}],status:()=>f.busy?"running":"idle"},
+      location:{default:()=>({directory:"C:/work"}),integration:{invalidate},provider:{invalidate},model:{invalidate}},
+    },
+    keymap:{layer:factory=>{f.commands=factory().commands;}},
+  };
+  install(f.context);
+  f.run = name => f.commands.find(c=>c.slash.name===name).run();
+  return f;
+}
+test("registers four UI commands",()=>assert.equal(fixture().commands.length,4));
+test("reads the { data } envelope the real client returns",async()=>{
+  const f=fixture(); f.picks=["b"]; await f.run("switchAccount");
+  assert.equal(f.dialogs.length,1, "the picker must open when list() wraps its payload");
+  assert.deepEqual(f.calls,[["activate",{credentialID:"b"}]]);
+});
+test("switch activates selected ID, never passes a key to UI",async()=>{
+  const f=fixture(); f.picks=["b"]; await f.run("switchAccount");
+  assert.deepEqual(f.calls,[["activate",{credentialID:"b"}]]);
+  assert.doesNotMatch(JSON.stringify([f.dialogs,f.notices]),/SECRET/);
+});
+test("cancel does not mutate",async()=>{
+  const f=fixture(); await f.run("switchAccount"); assert.equal(f.calls.length,0);
+});
+test("already active is a no-op",async()=>{
+  const f=fixture(); f.picks=["a"]; await f.run("switchAccount"); assert.equal(f.calls.length,0);
+});
+test("blocks running sessions",async()=>{
+  const f=fixture(); f.busy=true; await f.run("switchAccount"); assert.equal(f.dialogs.length,0);
+});
+test("rechecks busy state after picker",async()=>{
+  const f=fixture(); f.picks=["b"]; f.onSelect=()=>{f.busy=true;};
+  await f.run("switchAccount"); assert.equal(f.calls.length,0);
+});
+test("rechecks deletion after picker",async()=>{
+  const f=fixture(); f.picks=["b"]; f.onSelect=()=>{f.entries=f.entries.filter(e=>e.id!=="b");};
+  await f.run("switchAccount"); assert.equal(f.calls.length,0);
+});
+test("reports an activation the server never applied",async()=>{
+  const f=fixture(); f.unresponsive=true; f.picks=["b"]; await f.run("switchAccount");
+  assert.equal(f.calls.length,1);
+  assert.match(JSON.stringify(f.notices),/did not activate/);
+  assert.doesNotMatch(JSON.stringify(f.notices),/Switched/);
+});
+test("adds named key without activation",async()=>{
+  const f=fixture(); f.picks=["openai"]; f.prompts=["third"," SECRET_C "];
+  await f.run("addAccount");
+  assert.deepEqual(f.calls,[["create",{integrationID:"openai",label:"third",value:{type:"key",key:"SECRET_C"},activate:false}]]);
+  assert.doesNotMatch(JSON.stringify(f.notices),/SECRET/);
+});
+test("rejects duplicate names case-insensitively",async()=>{
+  const f=fixture(); f.picks=["openai"]; f.prompts=["ALAMINKHAN","SECRET_C"];
+  await f.run("addAccount"); assert.equal(f.calls.length,0); assert.equal(f.prompts.length,1);
+});
+test("refuses a second entry for an API key that is already saved",async()=>{
+  const f=fixture(); f.picks=["openai"]; f.prompts=["duplicate","SECRET_A"];
+  await f.run("addAccount");
+  assert.equal(f.calls.length,0);
+  assert.match(JSON.stringify(f.notices),/already saved as alaminkhan/);
+});
+test("marks accounts that share one API key",async()=>{
+  const f=fixture([
+    {id:"a",integrationID:"opencode",label:"opencode-jk",active:true,value:{type:"key",key:"SAME"}},
+    {id:"b",integrationID:"opencode",label:"jannatun",active:false,value:{type:"key",key:"SAME"}},
+    {id:"c",integrationID:"opencode",label:"fresh",active:false,value:{type:"key",key:"OTHER"}},
+  ]);
+  f.picks=["c"]; await f.run("switchAccount");
+  const [jk,jannatun,fresh]=f.dialogs[0].options;
+  assert.match(jk.description,/same key as jannatun/);
+  assert.match(jannatun.description,/same key as opencode-jk/);
+  assert.equal(fresh.description,"opencode");
+});
+test("warns when switching to an account that shares its key",async()=>{
+  const f=fixture([
+    {id:"a",integrationID:"opencode",label:"opencode-jk",active:true,value:{type:"key",key:"SAME"}},
+    {id:"b",integrationID:"opencode",label:"jannatun",active:false,value:{type:"key",key:"SAME"}},
+  ]);
+  f.picks=["b"]; await f.run("switchAccount");
+  assert.deepEqual(f.calls,[["activate",{credentialID:"b"}]]);
+  assert.match(JSON.stringify(f.notices),/shares its API key/);
+});
+test("cancel key input does not save",async()=>{
+  const f=fixture(); f.picks=["openai"]; f.prompts=["third"];
+  await f.run("addAccount"); assert.equal(f.calls.length,0);
+});
+test("rename updates only label",async()=>{
+  const f=fixture(); f.picks=["b"]; f.prompts=["work"];
+  await f.run("renameAccount"); assert.deepEqual(f.calls,[["update",{credentialID:"b",label:"work"}]]);
+});
+test("remove requires confirmation",async()=>{
+  const f=fixture(); f.picks=["b"]; f.confirm=false;
+  await f.run("removeAccount"); assert.equal(f.calls.length,0);
+});
+test("remove uses selected credential ID",async()=>{
+  const f=fixture(); f.picks=["b"]; await f.run("removeAccount");
+  assert.deepEqual(f.calls,[["remove",{credentialID:"b"}]]);
+});
+test("failures name the cause without leaking the key and release the lock",async()=>{
+  const f=fixture(); f.fail=true; f.picks=["b"]; await f.run("switchAccount");
+  const notices=JSON.stringify(f.notices);
+  assert.doesNotMatch(notices,/doNotLeakThisKey/);
+  assert.match(notices,/Account operation failed: Error: upstream said/);
+  f.fail=false; f.picks=["b"]; await f.run("switchAccount"); assert.equal(f.calls.length,2);
+});
+test("filters OAuth credentials",async()=>{
+  const f=fixture(); f.entries.push({id:"oauth",label:"oauth",integrationID:"openai",value:{type:"oauth"}});
+  await f.run("switchAccount"); assert.equal(f.dialogs[0].options.length,2);
+});
+test("rejects incompatible host APIs",()=>{
+  const f=fixture(); delete f.context.client.credential.create;
+  assert.throws(()=>install(f.context),/requires OpenCode V2/);
+});
+test("serializes overlapping dialogs",async()=>{
+  const f=fixture(); let resolve;
+  f.context.ui.dialog.select=()=>new Promise(r=>{resolve=r;});
+  const first=f.run("switchAccount"); await Promise.resolve(); await Promise.resolve();
+  await f.run("addAccount"); resolve("b"); await first;
+  assert.deepEqual(f.calls,[["activate",{credentialID:"b"}]]);
+});
