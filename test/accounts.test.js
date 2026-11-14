@@ -52,6 +52,16 @@ function fixture(entries) {
   return f;
 }
 test("registers four UI commands",()=>assert.equal(fixture().commands.length,4));
+test("registers one completion entry per command, with no aliases",()=>{
+  const f=fixture();
+  // The prompt autocomplete lists `slash.name` plus every `slash.aliases` entry,
+  // so an alias is a second command in the picker, not another spelling of one.
+  for(const command of f.commands) assert.equal(command.slash.aliases, undefined, `${command.slash.name} declares an alias`);
+  const displays=f.commands.map(c=>c.slash.name);
+  assert.deepEqual([...displays].sort(),["addAccount","removeAccount","renameAccount","switchAccount"]);
+  assert.equal(new Set(displays).size, displays.length);
+  assert.deepEqual(f.commands.map(c=>c.title).sort(),["Add Account","Remove Account","Rename Account","Switch Account"]);
+});
 test("reads the { data } envelope the real client returns",async()=>{
   const f=fixture(); f.picks=["b"]; await f.run("switchAccount");
   assert.equal(f.dialogs.length,1, "the picker must open when list() wraps its payload");

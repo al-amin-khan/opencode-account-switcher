@@ -182,9 +182,12 @@ export function install(context) {
   context.keymap.layer(() => ({
     mode: "global",
     commands: Object.entries(handlers).map(([name, handler]) => ({
-      id: "account-switcher." + name, title: name.replace(/([A-Z])/g, " $1"),
+      id: "account-switcher." + name,
+      title: name.replace(/([A-Z])/g, " $1").replace(/^./, first => first.toUpperCase()),
       group: "Accounts", palette: true,
-      slash: { name, aliases: [name.toLowerCase()] }, run: run(handler),
+      // Do not add `aliases`: the prompt autocomplete renders every alias as its
+      // own entry, so `/addAccount` and `/addaccount` appeared as two commands.
+      slash: { name }, run: run(handler),
     })),
   }));
 }

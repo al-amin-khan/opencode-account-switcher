@@ -42,7 +42,9 @@ Use your actual extracted folder path, with forward slashes on Windows. Do not p
 | `/renameAccount` | Rename a saved account |
 | `/removeAccount` | Confirm removal of a saved key |
 
-Lowercase aliases such as `/switchaccount` also work. Use arrow keys and Enter; Escape cancels.
+Each command is registered once, exactly as written above. Pick it from the slash menu: OpenCode executes plugin slash commands when they are chosen from the completion list, and a name typed by hand without selecting it is sent to the model as ordinary text.
+
+Earlier versions also registered a lowercase alias for every command. The prompt autocomplete draws one entry per name **and per alias**, so `/addAccount` and `/addaccount` both appeared as separate commands. The aliases are gone, which brings the list back to four entries.
 
 Add `alaminkhan`, then `dev.alaminkhan`, using the same provider and different keys. Adding does **not** activate the key. Run `/switchAccount` and select the account you want. The plugin does not create a new conversation or change your selected model. Both accounts must have access to that model.
 
