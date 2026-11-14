@@ -4,14 +4,15 @@ An in-session API-key account picker. Add accounts named `alaminkhan` and `dev.a
 
 ## Compatibility
 
-Targets OpenCode V2 **2.1.4+** credential and TUI plugin APIs. Verified against OpenCode **2.3.0**, including the real `GET /api/credential` response envelope and live account activation on Windows.
+Targets OpenCode V2 **2.1.4+** credential and TUI plugin APIs. Verified against OpenCode **2.3.0** on Windows, including live account activation.
 
 **Does not run on OpenCode 1.19.4.** Your installed CLI was 1.19.4 when this package was built. Upgrade separately using the official OpenCode installation/migration instructions, then check `opencode --version`. This package does not upgrade or modify your installed CLI.
 
 What is verified and what is not:
 
-- Verified: the plugin's client contract matches the shipped V2 client (`credential.list` answers `{ data: [...] }`), activation lands on the server and is confirmed by the plugin, and OpenCode uses the newly active credential for the next request (checked live with two accounts, one spent and one fresh).
-- Verified by tests only: the TUI command surface (`/switchAccount` and friends) against a fake host that returns the real response envelope.
+- Verified: activation lands on the server and is confirmed by the plugin, and OpenCode uses the newly active credential for the next request (checked live with two accounts, one spent and one fresh).
+- Verified: the client contract. `credential.list` is already unwrapped by the generated client and answers with an array; `integration.list` answers with `{ location, data }`. The plugin accepts both, so a codegen change cannot empty the picker.
+- Verified by tests only: the TUI command surface (`/switchAccount` and friends) against a fake host.
 - Not verified: a human driving the picker inside a real terminal session. Keyboard/dialog rendering still deserves one manual pass.
 
 No real credentials are used by the tests; keys in fixtures are synthetic.

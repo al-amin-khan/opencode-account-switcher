@@ -2,9 +2,9 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { install } from "../src/accounts.js";
 
-// The real V2 client answers with `{ data: [...] }` (packages/client promise
-// generated client wraps every list endpoint). The fixture must mirror that,
-// otherwise the tests pass against a shape OpenCode never sends.
+// The shipped V2 client unwraps `credential.list` (request().then(v => v.data)),
+// so it answers with a plain array. The fixture mirrors that; a second test covers
+// the enveloped shape the same client uses for other endpoints.
 function fixture(entries) {
   const f = { entries: entries ?? [
     {id:"a", integrationID:"openai", label:"alaminkhan", active:true, value:{type:"key", key:"SECRET_A"}},
@@ -25,7 +25,7 @@ function fixture(entries) {
   f.context = {
     client: {
       credential: {
-        list: async () => ({ data: f.entries }),
+        list: async () => (f.envelope ? { data: f.entries } : f.entries),
         create: async arg => change("create",arg),
         activate: async arg => change("activate",arg),
         update: async arg => change("update",arg),
@@ -62,9 +62,14 @@ test("registers one completion entry per command, with no aliases",()=>{
   assert.equal(new Set(displays).size, displays.length);
   assert.deepEqual(f.commands.map(c=>c.title).sort(),["Add Account","Remove Account","Rename Account","Switch Account"]);
 });
-test("reads the { data } envelope the real client returns",async()=>{
+test("reads the array the shipped client returns",async()=>{
   const f=fixture(); f.picks=["b"]; await f.run("switchAccount");
-  assert.equal(f.dialogs.length,1, "the picker must open when list() wraps its payload");
+  assert.equal(f.dialogs.length,1, "the picker must open when list() answers with an array");
+  assert.deepEqual(f.calls,[["activate",{credentialID:"b"}]]);
+});
+test("tolerates an enveloped list too",async()=>{
+  const f=fixture(); f.envelope=true; f.picks=["b"]; await f.run("switchAccount");
+  assert.equal(f.dialogs.length,1);
   assert.deepEqual(f.calls,[["activate",{credentialID:"b"}]]);
 });
 test("switch activates selected ID, never passes a key to UI",async()=>{

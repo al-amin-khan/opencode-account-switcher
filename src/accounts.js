@@ -1,10 +1,9 @@
 // No credential values are sent to model prompts, shell commands, logs or plugin storage.
 //
-// V2 client methods answer with an envelope: `{ data: [...] }`. Reading the
-// envelope as if it were the payload made every account command throw
-// (`....filter is not a function`) and the generic catch below turned that into
-// "Account operation failed", so the picker never opened. `unwrapList` accepts
-// both shapes so a future client that returns the payload directly keeps working.
+// The generated V2 client is inconsistent about envelopes: `credential.list`
+// already unwraps the body (`request(...).then(value => value.data)`) and answers
+// with an array, while `integration.list` answers with `{ location, data }`.
+// `unwrapList` accepts either, so a codegen change cannot empty the picker.
 const unwrapList = response =>
   Array.isArray(response) ? response
     : Array.isArray(response?.data) ? response.data
