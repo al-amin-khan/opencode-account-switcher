@@ -1,15 +1,25 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
 import { install } from "../src/accounts.js";
+import { update as updateState, recordRequest } from "../src/state.js";
+
+// Keep the shared usage ledger out of the real config directory.
+const STATE_FILE = path.join(os.tmpdir(), "account-switcher-tests", "state-" + process.pid + ".json");
+process.env.OPENCODE_ACCOUNT_SWITCHER_STATE = STATE_FILE;
 
 // The shipped V2 client unwraps `credential.list` (request().then(v => v.data)),
 // so it answers with a plain array. The fixture mirrors that; a second test covers
 // the enveloped shape the same client uses for other endpoints.
 function fixture(entries) {
+  fs.rmSync(STATE_FILE, { force: true });
   const f = { entries: entries ?? [
     {id:"a", integrationID:"openai", label:"alaminkhan", active:true, value:{type:"key", key:"SECRET_A"}},
     {id:"b", integrationID:"openai", label:"dev.alaminkhan", active:false, value:{type:"key", key:"SECRET_B"}},
-  ], picks:[], prompts:[], calls:[], notices:[], dialogs:[], busy:false, confirm:true };
+  ], picks:[], prompts:[], calls:[], notices:[], dialogs:[], alerts:[], busy:false, confirm:true,
+     provider:"openai" };
   const change = async (name, args) => {
     f.calls.push([name,args]);
     if(f.fail) throw Error("upstream said oc_sk_doNotLeakThisKey");
@@ -31,6 +41,7 @@ function fixture(entries) {
         update: async arg => change("update",arg),
         remove: async arg => change("remove",arg),
       },
+      location: {reload:async()=>{f.reloads=(f.reloads??0)+1;if(f.reloadFail)throw Error("reload failed");if(f.onReload)f.onReload();}},
       integration: {list:async()=>({data:[{id:"openai",name:"OpenAI",methods:[{type:"key"}]}]})},
     },
     ui: {
@@ -38,11 +49,13 @@ function fixture(entries) {
         select:async options=>{ f.dialogs.push(options); if(f.onSelect) f.onSelect(); return f.picks.shift(); },
         prompt:async()=>f.prompts.shift(),
         confirm:async()=>f.confirm,
+        alert:async options=>{ f.alerts.push(options); },
       },
       toast:{show:notice=>f.notices.push(notice)},
     },
+    model:{current:()=>({providerID:f.provider, modelID:"glm"})},
     data: {
-      session:{list:()=>[{id:"session"}],status:()=>f.busy?"running":"idle"},
+      session:{list:()=>[{id:"session"}],status:()=>f.busy?"running":"idle",permission:{list:()=>f.pendingPermission?[{}]:[]},form:{list:()=>f.pendingForm?[{}]:[]}},
       location:{default:()=>({directory:"C:/work"}),integration:{invalidate},provider:{invalidate},model:{invalidate}},
     },
     keymap:{layer:factory=>{f.commands=factory().commands;}},
@@ -51,16 +64,16 @@ function fixture(entries) {
   f.run = name => f.commands.find(c=>c.slash.name===name).run();
   return f;
 }
-test("registers four UI commands",()=>assert.equal(fixture().commands.length,4));
+test("registers six UI commands",()=>assert.equal(fixture().commands.length,6));
 test("registers one completion entry per command, with no aliases",()=>{
   const f=fixture();
   // The prompt autocomplete lists `slash.name` plus every `slash.aliases` entry,
   // so an alias is a second command in the picker, not another spelling of one.
   for(const command of f.commands) assert.equal(command.slash.aliases, undefined, `${command.slash.name} declares an alias`);
   const displays=f.commands.map(c=>c.slash.name);
-  assert.deepEqual([...displays].sort(),["addAccount","removeAccount","renameAccount","switchAccount"]);
+  assert.deepEqual([...displays].sort(),["accountUsage","addAccount","removeAccount","renameAccount","switchAccount","usageDashboard"]);
   assert.equal(new Set(displays).size, displays.length);
-  assert.deepEqual(f.commands.map(c=>c.title).sort(),["Add Account","Remove Account","Rename Account","Switch Account"]);
+  assert.deepEqual(f.commands.map(c=>c.title).sort(),["Account Usage","Add Account","Remove Account","Rename Account","Switch Account","Usage Dashboard"]);
 });
 test("reads the array the shipped client returns",async()=>{
   const f=fixture(); f.picks=["b"]; await f.run("switchAccount");
@@ -123,10 +136,10 @@ test("marks accounts that share one API key",async()=>{
     {id:"c",integrationID:"opencode",label:"fresh",active:false,value:{type:"key",key:"OTHER"}},
   ]);
   f.picks=["c"]; await f.run("switchAccount");
-  const [jk,jannatun,fresh]=f.dialogs[0].options;
-  assert.match(jk.description,/same key as jannatun/);
-  assert.match(jannatun.description,/same key as opencode-jk/);
-  assert.equal(fresh.description,"opencode");
+  const option = title => f.dialogs[0].options.find(item => item.title.startsWith(title));
+  assert.match(option("opencode-jk").description,/same key as jannatun/);
+  assert.match(option("jannatun").description,/same key as opencode-jk/);
+  assert.equal(option("fresh").description,"other provider");
 });
 test("warns when switching to an account that shares its key",async()=>{
   const f=fixture([
@@ -168,10 +181,85 @@ test("rejects incompatible host APIs",()=>{
   const f=fixture(); delete f.context.client.credential.create;
   assert.throws(()=>install(f.context),/requires OpenCode V2/);
 });
+test("labels accounts with today's requests and the reset countdown",async()=>{
+  const f=fixture();
+  updateState(state=>{
+    recordRequest(state,"b"); recordRequest(state,"b"); recordRequest(state,"b");
+    state.spent["a"]={until:Date.now()+90*60*1000,at:Date.now(),reason:"free-limit"};
+    return state;
+  });
+  f.picks=["b"]; await f.run("switchAccount");
+  const [first,second]=f.dialogs[0].options;
+  assert.equal(first.title,"dev.alaminkhan","the busier account sorts first within one provider");
+  assert.match(first.description,/3 requests today/);
+  assert.match(second.description,/spent · resets in 1h 30m/);
+});
+test("puts the current model's provider first and marks the others",async()=>{
+  const f=fixture([
+    {id:"a",integrationID:"openrouter",label:"other-acct",active:true,value:{type:"key",key:"K1"}},
+    {id:"b",integrationID:"openai",label:"current-acct",active:false,value:{type:"key",key:"K2"}},
+  ]);
+  f.provider="openai"; f.picks=["b"]; await f.run("switchAccount");
+  const [first,second]=f.dialogs[0].options;
+  assert.equal(first.title,"current-acct");
+  assert.match(first.category,/current model/);
+  assert.match(second.description,/other provider/);
+});
+test("records a manual switch in the shared ledger",async()=>{
+  const f=fixture(); f.picks=["b"]; await f.run("switchAccount");
+  const saved=JSON.parse(fs.readFileSync(STATE_FILE,"utf8"));
+  assert.equal(saved.lastSwitch.credentialID,"b");
+  assert.equal(saved.lastSwitch.reason,"manual");
+});
+test("reports per-account usage and the running totals",async()=>{
+  const f=fixture();
+  updateState(state=>{ recordRequest(state,"a"); recordRequest(state,"a"); recordRequest(state,"b"); return state; });
+  await f.run("accountUsage");
+  const message=f.alerts[0].message;
+  assert.match(message,/alaminkhan\s+2 requests/);
+  assert.match(message,/dev\.alaminkhan\s+1 request\b/);
+  assert.match(message,/Today\s+3 requests · 0 limits/);
+  assert.match(message,/All time\s+3 requests/);
+});
 test("serializes overlapping dialogs",async()=>{
   const f=fixture(); let resolve;
   f.context.ui.dialog.select=()=>new Promise(r=>{resolve=r;});
   const first=f.run("switchAccount"); await Promise.resolve(); await Promise.resolve();
   await f.run("addAccount"); resolve("b"); await first;
   assert.deepEqual(f.calls,[["activate",{credentialID:"b"}]]);
+});
+
+test("manual switch reloads provider services after activation", async()=>{
+  const f=fixture(); f.picks=["b"];
+  f.onReload=()=>assert.equal(f.entries.find(e=>e.id==="b").active,true);
+  await f.run("switchAccount");
+  assert.equal(f.reloads,1);
+  assert.match(JSON.stringify(f.notices),/Server configuration refreshed/);
+});
+test("reload failure reports activated account without false success", async()=>{
+  const f=fixture(); f.picks=["b"]; f.reloadFail=true;
+  await f.run("switchAccount");
+  assert.equal(f.entries.find(e=>e.id==="b").active,true);
+  assert.equal(f.reloads,1);
+  assert.match(JSON.stringify(f.notices),/server refresh could not be confirmed/);
+  assert.doesNotMatch(JSON.stringify(f.notices),/Server configuration refreshed/);
+});
+test("older client lacking reload warns rather than claiming fresh provider state", async()=>{
+  const f=fixture(); delete f.context.client.location; f.picks=["b"];
+  await f.run("switchAccount");
+  assert.match(JSON.stringify(f.notices),/server reload is unavailable/);
+  assert.equal(f.entries.find(e=>e.id==="b").active,true);
+});
+test("reload never runs while permission or form is pending", async()=>{
+  for(const field of ["pendingPermission","pendingForm"]){
+    const f=fixture();f[field]=true;f.picks=["b"];await f.run("switchAccount");
+    assert.equal(f.calls.length,0);assert.equal(f.reloads,undefined);
+  }
+});
+test("reload rechecks the active credential after rebuilding services", async()=>{
+  const f=fixture();f.picks=["b"];
+  f.onReload=()=>{f.entries[0].active=true;f.entries[1].active=false;};
+  await f.run("switchAccount");
+  assert.match(JSON.stringify(f.notices),/account changed during server reload/);
+  assert.doesNotMatch(JSON.stringify(f.notices),/Server configuration refreshed/);
 });

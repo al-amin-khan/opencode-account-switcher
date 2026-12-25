@@ -1,0 +1,69 @@
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>OpenCode · Account usage</title>
+<style>
+:root{color-scheme:dark;--bg:#0c111b;--panel:#131c2a;--line:#273449;--text:#e7edf6;--muted:#96a8bd;--teal:#51d6b4;--amber:#f9be72;--purple:#9aabff}
+*{box-sizing:border-box}body{margin:0;font:14px/1.5 system-ui,-apple-system,sans-serif;background:var(--bg);color:var(--text)}
+main{max-width:1260px;margin:auto;padding:36px 28px 44px}header{display:flex;justify-content:space-between;gap:24px;align-items:flex-start;margin-bottom:26px}h1{font-size:32px;letter-spacing:-1.4px;margin:6px 0 4px;line-height:1.2}p{margin:0;color:var(--muted)}.eyebrow{font-size:11px;font-weight:700;letter-spacing:1.6px;text-transform:uppercase;color:var(--teal)}.badge{border:1px solid var(--line);color:var(--teal);padding:5px 11px;border-radius:30px;white-space:nowrap;font-size:12px}.toolbar{display:flex;flex-wrap:wrap;align-items:center;gap:10px;margin-bottom:18px}button,select{border:1px solid var(--line);background:#182335;color:var(--text);padding:9px 12px;border-radius:9px;font:inherit}button{cursor:pointer}button:hover{border-color:var(--teal)}button:focus-visible,select:focus-visible{outline:2px solid var(--teal);outline-offset:2px}.status{margin-left:auto;font-size:12px;color:var(--muted)}
+.cards{display:grid;grid-template-columns:repeat(4,1fr);gap:13px;margin-bottom:18px}.card,.panel{background:var(--panel);border:1px solid var(--line);border-radius:14px;padding:18px 20px}.card span{color:var(--muted);font-size:12px}.card strong{display:block;font-size:31px;letter-spacing:-.8px;font-weight:650;margin:4px 0}.card small{color:var(--muted);font-size:11px}.good{color:var(--teal)}.warn{color:var(--amber)}.panel{margin-top:14px}h2{font-size:17px;margin:0 0 5px;letter-spacing:-.25px}.charthead{display:flex;gap:12px;justify-content:space-between;align-items:center;flex-wrap:wrap}.legend{display:flex;gap:14px;color:var(--muted);font-size:12px}.dot{display:inline-block;width:9px;height:9px;border-radius:3px;margin-right:5px}.req,.reqbar{background:var(--teal)}.lim,.limbar{background:var(--amber)}.chart{display:grid;grid-auto-flow:column;grid-auto-columns:minmax(17px,1fr);gap:6px;height:176px;padding-top:18px;overflow:auto}.col{display:flex;flex-direction:column;justify-content:flex-end;text-align:center;min-width:16px}.bars{height:138px;display:flex;align-items:flex-end;justify-content:center;gap:2px;border-bottom:1px solid var(--line)}.bar{width:36%;max-width:24px;min-width:3px;border-radius:3px 3px 0 0}.axis{margin-top:5px;font-size:10px;color:var(--muted);white-space:nowrap}
+.tablewrap{overflow:auto}table{width:100%;border-collapse:collapse;text-align:left;margin-top:13px;white-space:nowrap}th{color:var(--muted);font-weight:600;font-size:11px;letter-spacing:.45px;text-transform:uppercase;padding:10px 12px;border-bottom:1px solid var(--line)}td{padding:14px 12px;border-bottom:1px solid #263244;vertical-align:middle}tr:last-child td{border-bottom:0}td:first-child{font-weight:600;max-width:340px;overflow:hidden;text-overflow:ellipsis}.pill{display:inline-block;border-radius:30px;padding:3px 8px;font-size:11px;border:1px solid var(--line);color:var(--muted)}.active{color:var(--teal);background:#16392f;border-color:#28564a}.limited{color:var(--amber);background:#3a2b20;border-color:#65482c}.hint{color:var(--muted);font-size:12px;margin:14px 0 0;line-height:1.65}.alert{color:var(--amber);font-size:12px;margin-bottom:12px}.empty{padding:22px;color:var(--muted)}footer{color:var(--muted);font-size:12px;margin-top:20px}
+@media(max-width:720px){main{padding:22px 14px}header{flex-wrap:wrap}h1{font-size:25px}.cards{grid-template-columns:repeat(2,1fr)}.card,.panel{padding:14px}.card strong{font-size:26px}.status{width:100%;margin:0}.chart{gap:3px}}
+</style></head>
+<body><main>
+<header><div><div class="eyebrow">OpenCode / Account switcher</div><h1>Usage overview</h1><p>Observed activity across saved API-key accounts.</p></div><div class="badge">● Local · Read only</div></header>
+<div class="toolbar"><label for="provider">Provider</label><select id="provider"><option value="">All providers</option></select><label for="range">Period</label><select id="range"><option value="today">Today</option><option value="week" selected>Last 7 days</option><option value="month">Last 30 days</option></select><button id="refresh" type="button">Refresh now</button><span class="status" id="status" role="status">Loading local usage…</span></div>
+<div class="alert" id="error" role="alert" hidden></div>
+<section class="cards" aria-label="Usage summary">
+<div class="card"><span>Successful responses</span><strong id="requests" class="good">—</strong><small>Observed HTTP responses</small></div>
+<div class="card"><span>Rate-limit events</span><strong id="limits" class="warn">—</strong><small>Recorded in the ledger</small></div>
+<div class="card"><span>Saved accounts</span><strong id="accounts">—</strong><small>Selected providers</small></div>
+<div class="card"><span>Recent limit flags</span><strong id="limited">—</strong><small>Estimated local cooldowns</small></div>
+</section>
+<section class="panel"><div class="charthead"><div><h2>Request activity</h2><p id="chartdesc">Daily activity for selected providers</p></div><div class="legend"><span><i class="dot req"></i>Successful</span><span><i class="dot lim"></i>Limit events</span></div></div><div class="chart" id="chart" role="img" aria-label="Daily response and rate-limit activity chart"></div><p class="hint" id="chartnote"></p></section>
+<section class="panel"><h2>Accounts</h2><p>Active status and observed responses per account</p><div class="tablewrap"><table><thead><tr><th>Account</th><th>Provider</th><th>Selection</th><th>Responses</th><th>Limits</th><th>Local limit status</th></tr></thead><tbody id="rows"></tbody></table></div><p class="hint">“No recent limit” does not guarantee that a provider will accept a new request. Cooldowns can be estimates. Counts are local observed responses and recorded errors, not provider token totals or remaining quota. Only currently saved API-key accounts are shown.</p></section>
+<footer>Automatic refresh every 15 seconds while visible. No account switching or model calls are performed here.</footer>
+</main>
+<script nonce="{{NONCE}}">
+"use strict";
+const by=id=>document.getElementById(id), provider=by("provider"), range=by("range");
+let snapshot=null, loading=false;
+const txt=(id,v)=>{by(id).textContent=String(v)};
+const cell=(row,value,cls)=>{const td=document.createElement("td");if(cls){const span=document.createElement("span");span.className=cls;span.textContent=value;td.append(span)}else td.textContent=value;row.append(td)};
+const limitText=until=>{if(!until||until<=Date.now())return "No recent limit";const m=Math.ceil((until-Date.now())/60000);return "Logged · ~"+(m>=60?Math.floor(m/60)+"h "+m%60+"m":m+"m")};
+function draw(){
+ if(!snapshot)return;
+ const items=snapshot.accounts.filter(a=>!provider.value||a.provider===provider.value);
+ const period=range.value, n=period==="today"?1:period==="week"?7:30;
+ txt("requests",items.reduce((s,a)=>s+a[period].requests,0));
+ txt("limits",items.reduce((s,a)=>s+a[period].limited,0));
+ txt("accounts",items.length);txt("limited",items.filter(a=>a.limitedUntil>Date.now()).length);
+ const dates=snapshot.dates.slice(-n), data=dates.map((date,i)=>items.reduce((s,a)=>{const x=a.history[30-n+i];return {requests:s.requests+x.requests,limited:s.limited+x.limited}}, {requests:0,limited:0}));
+ const peak=Math.max(1,...data.flatMap(x=>[x.requests,x.limited]));const chart=by("chart");chart.replaceChildren();
+ data.forEach((x,i)=>{
+  const col=document.createElement("div");col.className="col";const bars=document.createElement("div");bars.className="bars";
+  bars.title=dates[i]+": "+x.requests+" successful responses, "+x.limited+" limits";
+  for(const [k,c] of [["requests","reqbar"],["limited","limbar"]]){const b=document.createElement("div");b.className="bar "+c;b.style.height=(x[k]===0?0:Math.max(2,x[k]/peak*100))+"%";bars.append(b)}
+  const label=document.createElement("span");label.className="axis";label.textContent=n<=7||i%5===0||i===n-1?dates[i].slice(5):"·";col.append(bars,label);chart.append(col);
+ });
+ txt("chartnote",data.some(x=>x.requests||x.limited)?"Scale: "+peak+" observed events per series. Hover a day for exact counts.":"No activity recorded for this selection.");
+ const rows=by("rows");rows.replaceChildren();
+ for(const a of [...items].sort((x,y)=>Number(y.active)-Number(x.active)||y[period].requests-x[period].requests||x.name.localeCompare(y.name))){
+  const tr=document.createElement("tr");cell(tr,a.name);cell(tr,a.provider);cell(tr,a.active?"Active":"Inactive","pill"+(a.active?" active":""));cell(tr,a[period].requests);cell(tr,a[period].limited);cell(tr,limitText(a.limitedUntil),"pill"+(a.limitedUntil>Date.now()?" limited":""));rows.append(tr)
+ }
+ if(!items.length){const tr=document.createElement("tr"),td=document.createElement("td");td.colSpan=6;td.className="empty";td.textContent="No saved API-key accounts match this selection.";tr.append(td);rows.append(tr)}
+}
+async function refresh(){
+ if(loading)return;loading=true;
+ try{const res=await fetch("./data",{cache:"no-store"});if(!res.ok)throw Error();const data=await res.json();
+ snapshot=data;const selected=provider.value;provider.replaceChildren(new Option("All providers",""));
+ for(const p of [...new Set(data.accounts.map(a=>a.provider))].sort())provider.add(new Option(p,p));
+ provider.value=[...provider.options].some(o=>o.value===selected)?selected:"";
+ by("error").hidden=true;txt("status","Updated "+new Date(data.updatedAt).toLocaleTimeString());draw();
+ }catch{by("error").hidden=false;txt("error","Could not refresh the local dashboard. Reopen /usageDashboard in OpenCode if it has closed.");txt("status","Stale data");}
+ finally{loading=false}
+}
+provider.addEventListener("change",draw);range.addEventListener("change",draw);by("refresh").addEventListener("click",refresh);
+document.addEventListener("visibilitychange",()=>{if(!document.hidden)refresh()});
+refresh();setInterval(()=>{if(!document.hidden)refresh()},15000);
+</script></body></html>

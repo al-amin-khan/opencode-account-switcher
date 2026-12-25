@@ -1,3 +1,8 @@
+import { keyID } from "./fingerprint.js";
+import { dashboardSnapshot, createUsageDashboard, openDashboard } from "./dashboard.js";
+import { load as loadState, update as updateState, summary as usageSummary } from "./state.js";
+import { describeAccount, usageReport } from "./usage.js";
+
 // No credential values are sent to model prompts, shell commands, logs or plugin storage.
 //
 // The generated V2 client is inconsistent about envelopes: `credential.list`
@@ -8,17 +13,6 @@ const unwrapList = response =>
   Array.isArray(response) ? response
     : Array.isArray(response?.data) ? response.data
       : [];
-
-// FNV-1a over a secret. Only the hash leaves this function: it lets the picker
-// say "same key as <label>" without ever rendering or storing the key itself.
-const keyID = value => {
-  let hash = 0x811c9dc5;
-  for (let i = 0; i < value.length; i++) {
-    hash ^= value.charCodeAt(i);
-    hash = Math.imul(hash, 0x01000193) >>> 0;
-  }
-  return hash.toString(16).padStart(8, "0");
-};
 
 // Server errors can echo credential material; keep the diagnosis, drop the secret.
 const safeError = error => {
@@ -35,11 +29,12 @@ export function install(context) {
   if (!client.credential?.create || !client.credential?.activate || !context.keymap?.layer)
     throw new Error("Account Switcher requires OpenCode V2 credential and TUI APIs (target: 2.1.4+).");
   let locked = false;
+  let dashboard;
   const location = () => context.location ?? data.location.default();
   const toast = (message, variant = "info") => ui.toast.show({ title: "Accounts", message, variant });
   const idle = () => {
-    if (data.session.list().some(s => data.session.status(s.id) === "running")) {
-      toast("Wait for running sessions to finish before changing accounts.", "warning");
+    if (data.session.list().some(s => data.session.status(s.id) === "running" || data.session.permission?.list?.(s.id)?.length || data.session.form?.list?.(s.id)?.length)) {
+      toast("Wait for running sessions, permissions and forms to finish before changing accounts.", "warning");
       return false;
     }
     return true;
@@ -59,10 +54,25 @@ export function install(context) {
     const twin = entries.find(other => other.id !== entry.id && other.keyID === entry.keyID);
     return { ...entry, twin: twin?.label, sameIntegration: twin?.integrationID === entry.integrationID };
   });
-  const describe = entry => {
-    const flags = [entry.integrationID];
-    if (entry.twin) flags.push(`same key as ${entry.twin}`);
-    return flags.join(" · ");
+  // Usage counters are written by the server part; the TUI only reads them.
+  const scan = () => usageSummary(loadState());
+  const currentProvider = () => {
+    try { return context.model?.current?.()?.providerID; } catch { return undefined; }
+  };
+  // Attach today's counters and the spent countdown to each account, then put the
+  // provider the current model actually uses first: switching another provider does
+  // nothing for this conversation.
+  const decorate = async entries => {
+    const usage = scan();
+    const byId = new Map(usage.accounts.map(account => [account.id, account]));
+    const current = currentProvider();
+    return withTwins(entries.map(entry => {
+      const counter = byId.get(entry.id);
+      return { ...entry, requests: counter?.requests ?? 0, spentUntil: counter?.spentUntil, current: entry.integrationID === current };
+    })).sort((a, b) =>
+      Number(b.current) - Number(a.current) ||
+      b.requests - a.requests ||
+      a.label.localeCompare(b.label));
   };
   const labelInput = value => {
     const label = value?.trim();
@@ -75,13 +85,17 @@ export function install(context) {
   const duplicate = async (integrationID, label, except) => (await accounts()).some(
     e => e.id !== except && e.integrationID === integrationID && e.label.toLowerCase() === label.toLowerCase());
   const selectAccount = async title => {
-    const entries = withTwins(await accounts());
+    const entries = await decorate(await accounts());
     if (!entries.length) { toast("No saved API-key accounts. Use /addAccount first."); return; }
     const id = await ui.dialog.select({
       title,
       options: entries.map(e => ({
         title: e.label + (e.active ? " (active)" : ""), value: e.id,
-        category: e.integrationID, description: describe(e),
+        category: e.current ? `${e.integrationID} · current model` : e.integrationID,
+        description: describeAccount(e, {
+          currentIntegration: currentProvider(), spentUntil: e.spentUntil,
+          requests: e.requests, twin: e.twin, now: Date.now(),
+        }),
       })),
     });
     return entries.find(e => e.id === id);
@@ -90,21 +104,55 @@ export function install(context) {
     if (!idle()) return;
     const selected = await selectAccount("Switch account — applies to this server");
     if (!selected || !idle()) return;
-    const fresh = withTwins(await accounts()).find(e => e.id === selected.id);
+    const fresh = (await decorate(await accounts())).find(e => e.id === selected.id);
     if (!fresh) return toast("Account was removed. Reopen the picker.", "warning");
     if (fresh.active) return toast(fresh.label + " is already active for " + fresh.integrationID + ".");
     await client.credential.activate({ credentialID: fresh.id });
     // Trust the server, not the request: confirm the activation landed before
     // reporting success, otherwise "switched" would be a lie.
-    const confirmed = withTwins(await accounts()).find(e => e.id === fresh.id);
+    const confirmed = (await decorate(await accounts())).find(e => e.id === fresh.id);
     if (!confirmed?.active)
       return toast("OpenCode did not activate " + fresh.label + ". Nothing changed; check server logs.", "error");
-    refresh();
+    try {
+      updateState(current => {
+        current.lastSwitch = {
+          integrationID: fresh.integrationID, credentialID: fresh.id,
+          label: fresh.label, at: Date.now(), reason: "manual",
+        };
+        return current;
+      });
+    } catch {}
+    try {
+      if (typeof client.location?.reload !== "function") {
+        refresh();
+        return toast("Account activated, but server reload is unavailable. Run /reload before sending another prompt.", "warning");
+      }
+      if (!idle()) {
+        refresh();
+        return toast("Account activated, but a session became busy. Run /reload when idle before sending another prompt.", "warning");
+      }
+      await client.location.reload();
+      const afterReload = (await accounts()).find(e => e.id === fresh.id);
+      if (!afterReload?.active)
+        return toast("The account changed during server reload. Reopen /switchAccount before sending another prompt.", "warning");
+      refresh();
+    } catch (error) {
+      return toast("Account activated, but server refresh could not be confirmed: " + safeError(error) + ". Run /reload when idle before sending another prompt.", "warning");
+    }
     if (fresh.twin)
       return toast("Switched " + fresh.integrationID + " to " + fresh.label +
         ", but it shares its API key with " + fresh.twin +
         ": the usage limit is the same, so this cannot lift it.", "warning");
-    toast("Switched " + fresh.integrationID + " to " + fresh.label + ". Send the prompt again to retry.", "success");
+    if (fresh.spentUntil)
+      return toast("Switched " + fresh.integrationID + " to " + fresh.label +
+        ", but it hit a limit recently (resets in " + Math.ceil((fresh.spentUntil - Date.now()) / 60000) +
+        "m). The next request probably fails again.", "warning");
+    toast("Switched " + fresh.integrationID + " to " + fresh.label + ". Server configuration refreshed. Send the next prompt.", "success");
+  };
+  const accountUsage = async () => {
+    const entries = await accounts();
+    const labels = Object.fromEntries(entries.map(e => [e.id, { label: e.label, integrationID: e.integrationID }]));
+    await ui.dialog.alert({ title: "Account usage", message: usageReport(scan(), labels) });
   };
   const addAccount = async () => {
     const response = await client.integration.list({ location: location() });
@@ -167,7 +215,16 @@ export function install(context) {
     refresh();
     toast("Removed " + selected.label + ".", "success");
   };
-  const handlers = { switchAccount, addAccount, renameAccount, removeAccount };
+  const usageDashboard = async () => {
+    if (!dashboard) dashboard = await createUsageDashboard(async () => dashboardSnapshot(await accounts(), loadState()));
+    try {
+      await openDashboard(dashboard.url);
+      toast("Opened local read-only usage dashboard.", "success");
+    } catch {
+      await ui.dialog.alert({ title: "Usage dashboard", message: "Open this local address in your browser: " + dashboard.url });
+    }
+  };
+  const handlers = { switchAccount, accountUsage, usageDashboard, addAccount, renameAccount, removeAccount };
   const run = handler => async () => {
     if (locked) return;
     locked = true;
@@ -189,4 +246,5 @@ export function install(context) {
       slash: { name }, run: run(handler),
     })),
   }));
+  return () => dashboard?.close();
 }
