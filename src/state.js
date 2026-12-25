@@ -5,6 +5,7 @@
 // A JSON file keeps both parts in sync without depending on RPC, at the cost of
 // assuming the TUI and the server run on the same machine.
 import fs from "node:fs"
+import { addTokens, storedTokens } from "./tokens.js"
 import os from "node:os"
 import path from "node:path"
 
@@ -91,6 +92,18 @@ const accountBucket = (state, date, accountID) => {
 export function recordRequest(state, accountID, date = new Date()) {
   if (!accountID) return state
   accountBucket(state, date, accountID).requests += 1
+  return state
+}
+
+/** Record only native usage associated with a saved credential; deduplicate durable events. */
+export function recordTokenUsage(state, accountID, tokens, eventID, date = new Date()) {
+  if (!accountID || !eventID || storedTokens(tokens).reports !== 1) return state
+  const day = dayBucket(state, date)
+  day.tokenEvents ??= {}
+  if (Object.hasOwn(day.tokenEvents, eventID)) return state
+  const account = accountBucket(state, date, accountID)
+  account.tokens = addTokens(account.tokens, tokens)
+  day.tokenEvents[eventID] = true
   return state
 }
 

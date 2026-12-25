@@ -6,15 +6,15 @@ import { dayKey } from "../src/state.js";
 test("snapshot includes zero-use saved accounts, separates counters, omits secrets", () => {
   const now = new Date(2026, 11, 25, 12);
   const today = dayKey(now);
-  const state = { days: {[today]: {accounts:{a:{requests:4,limited:2},gone:{requests:99,limited:0}}}},spent:{a:{until:now.getTime()+30000}} };
+  const state = { days: {[today]: {accounts:{a:{requests:4,limited:2,tokens:{input:10,output:3,reasoning:2,cacheRead:20,cacheWrite:4,reports:1}},gone:{requests:99,limited:0}}}},spent:{a:{until:now.getTime()+30000}} };
   const data = dashboardSnapshot([
     {id:"a",label:"work",integrationID:"opencode",active:true,keyID:"PRIVATE_HASH",value:{key:"PRIVATE_KEY"}},
     {id:"b",label:"personal",integrationID:"opencode",active:false},
   ],state,now);
   assert.equal(data.accounts.length,2);
-  assert.deepEqual(data.accounts[0].today,{requests:4,limited:2});
-  assert.deepEqual(data.accounts[0].week,{requests:4,limited:2});
-  assert.deepEqual(data.accounts[1].month,{requests:0,limited:0});
+  assert.equal(data.accounts[0].today.requests,4);assert.equal(data.accounts[0].today.limited,2);assert.equal(data.accounts[0].today.tokens.total,39);assert.equal(data.accounts[0].today.tokens.reports,1);
+  assert.equal(data.accounts[0].week.tokens.total,39);
+  assert.equal(data.accounts[1].month.tokens.reports,0);assert.equal(data.accounts[1].month.tokens.total,0);
   assert.equal(data.accounts[0].active,true);
   assert.equal(data.accounts[0].limitedUntil, now.getTime()+30000);
   assert.equal(data.dates.length,30);

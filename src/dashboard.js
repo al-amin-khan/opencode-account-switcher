@@ -3,14 +3,20 @@ import { randomBytes } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { spawn } from "node:child_process";
 import { dayKey } from "./state.js";
+import { storedTokens, addTokens, totalTokens } from "./tokens.js";
 
 const page = () => readFileSync(new URL("./dashboard.html", import.meta.url), "utf8");
 const number = value => Number.isFinite(Number(value)) ? Math.max(0, Number(value)) : 0;
 const count = (state, day, id) => {
   const value = state.days?.[day]?.accounts?.[id];
-  return { requests: number(value?.requests), limited: number(value?.limited) };
+  const tokens = storedTokens(value?.tokens);
+  return { requests: number(value?.requests), limited: number(value?.limited), tokens: {...tokens,total:totalTokens(tokens)} };
 };
-const sum = rows => rows.reduce((r, v) => ({ requests: r.requests + v.requests, limited: r.limited + v.limited }), {requests: 0, limited: 0});
+const sum = rows => {
+  const totals = rows.reduce((r, v) => ({ requests: r.requests + v.requests, limited: r.limited + v.limited,
+    tokens: addTokens(r.tokens, v.tokens) }), {requests: 0, limited: 0, tokens: storedTokens()});
+  return {...totals, tokens: {...totals.tokens,total:totalTokens(totals.tokens)}};
+};
 
 // Explicitly allowlist metadata. Never send credential IDs, keys, hashes or raw ledger.
 export function dashboardSnapshot(entries, state, now = new Date()) {

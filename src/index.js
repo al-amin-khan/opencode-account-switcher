@@ -2,6 +2,7 @@ import { Plugin } from "@opencode/plugin"
 import fs from "node:fs"
 import path from "node:path"
 import * as state from "./state.js"
+import { createTokenTracker, TOKEN_EVENT_TYPES } from "./tokens.js"
 
 // Server part: record request outcomes only. Account activation is manual.
 const ACTIVE_TTL_MS = 1500
@@ -88,11 +89,28 @@ export default Plugin.define({
       }
     }
 
+    // Durable usage events include the exact saved credential on step start.
+    // This is independent of HTTP response timing and never resolves credentials
+    // or consumes a stream body. Missing attribution is deliberately not guessed.
+    const usageAbort = new AbortController()
+    const trackTokens = createTokenTracker((id, tokens, eventID, date) =>
+      state.update(next => state.recordTokenUsage(next, id, tokens, eventID, date)))
+    if (typeof ctx.event?.subscribe === "function") {
+      void (async () => {
+        for await (const event of ctx.event.subscribe({ types: TOKEN_EVENT_TYPES, signal: usageAbort.signal })) {
+          trackTokens(event)
+        }
+      })().catch(error => {
+        if (!usageAbort.signal.aborted) debug("token tracking stopped", error?.name ?? "Error")
+      })
+    }
+
     const registrations = []
     registrations.push(await ctx.session.hook("model.request", onModelRequest))
     registrations.push(await ctx.session.hook("http.response", onHttpResponse))
 
     return () => {
+      usageAbort.abort()
       for (const registration of registrations) {
         void registration?.dispose?.()
       }
